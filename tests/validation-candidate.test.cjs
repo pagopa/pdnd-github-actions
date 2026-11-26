@@ -89,9 +89,13 @@ test('release metadata exception is restricted to configured bot and paths', asy
   const release = { ...pr, head: { ...pr.head, ref: 'release-please--branches--main' }, user: { login: 'bot' } };
   state.files = [{ filename: 'version.txt' }];
   assert.equal(await verifyPR(github, repo, release, registry, 'bot'), null);
+  const actionsRelease = { ...release, user: { login: 'github-actions[bot]', id: 41898282, type: 'Bot' } };
+  assert.equal(await verifyPR(github, repo, actionsRelease, registry, ''), null);
+  await assert.rejects(verifyPR(github, repo, { ...actionsRelease, user: { ...actionsRelease.user, id: 1 } }, registry, ''));
   await assert.rejects(verifyPR(github, repo, release, registry, 'other'));
   state.files = [{ filename: 'src/index.js' }];
   await assert.rejects(verifyPR(github, repo, release, registry, 'bot'));
+  await assert.rejects(verifyPR(github, repo, actionsRelease, registry, ''));
 });
 
 test('resolve candidate requires successful first dispatch and valid archive', async () => {

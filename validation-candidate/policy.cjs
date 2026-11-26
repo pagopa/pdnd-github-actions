@@ -123,7 +123,9 @@ async function verifyPR(github, repo, pr, registry, bot, loadCandidate = resolve
   assert.equal(pr.base.ref, config.baseBranch);
   assert.equal(pr.head.repo.full_name, `${repo.owner}/${repo.repo}`, 'Forks cannot promote');
   if (config.releasePrefix && pr.head.ref.startsWith(config.releasePrefix)) {
-    assert(bot && pr.user.login === bot, 'Release PR must be authored by the configured release bot');
+    const actionsAuthor = pr.user.login === 'github-actions[bot]' && pr.user.id === 41898282 && pr.user.type === 'Bot';
+    assert(actionsAuthor || (bot && pr.user.login === bot),
+      'Release PR must be authored by GitHub Actions or the configured release bot');
     const files = await github.paginate(github.rest.pulls.listFiles, { ...repo, pull_number: pr.number });
     assert(files.length > 0 && files.every(f => config.releaseFiles.includes(f.filename) && !f.previous_filename),
       'Release automation may only change release metadata');

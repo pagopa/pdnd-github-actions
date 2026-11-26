@@ -42,6 +42,16 @@ on:
         default: false
         required: false
         type: boolean
+      promotion-policy-workflow:
+        description: Workflow to explicitly re-evaluate release PR policy after bot-created changes
+        default: ""
+        required: false
+        type: string
+      promotion-policy-context:
+        description: Commit status produced by the promotion policy
+        default: "validation/promotion-policy"
+        required: false
+        type: string
 
 jobs:
   prepare-release:
@@ -92,8 +102,7 @@ jobs:
         id: release_please
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          # PAT events trigger the required PR checks in the validated flow.
-          token: ${{ inputs.validated-image-digest != '' && secrets.PAT_BOT || github.token }}
+          token: ${{ github.token }}
           skip-github-release: false
           skip-github-pull-request: false
       - name: Get Release PR Number
@@ -139,6 +148,7 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
         with:
           ref: ${{ needs.prepare-release.outputs.release_pr_head }}
+          # A PAT-backed push emits the synchronize event for PR checks.
           token: ${{ inputs.validated-image-digest != '' && secrets.PAT_BOT || github.token }}
           fetch-depth: 0
 
@@ -294,6 +304,7 @@ jobs:
 
     outputs:
       release_version: ${{ steps.release_version.outputs.release_version }}
+      release_commit_sha: ${{ steps.commit_values.outputs.commit_hash }}
   finalize-release:
     name: Finalize and Merge Release
     needs:
@@ -320,14 +331,117 @@ jobs:
           [[ "$EXPECTED_BASE" =~ ^[a-f0-9]{40}$ && -n "$TARGET_BRANCH" ]]
           actual=$(git ls-remote --exit-code origin "refs/heads/$TARGET_BRANCH" | awk '{print $1}')
           [[ "$actual" == "$EXPECTED_BASE" ]] || { echo "Default branch advanced; restart recovery after validation." >&2; exit 1; }
+      - name: Inspect validated release PR
+        id: release_state
+        if: inputs.validated-image-digest != ''
+        env:
+          GH_TOKEN: ${{ secrets.PAT_BOT }}
+          PR_NUMBER: ${{ needs.prepare-release.outputs.release_pr_number }}
+          EXPECTED_PR_SHA: ${{ needs.promote.outputs.release_commit_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ && "$EXPECTED_PR_SHA" =~ ^[a-f0-9]{40}$ ]]
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          [[ "$(jq -r '.head.sha' <<< "$pr")" == "$EXPECTED_PR_SHA" ]]
+          if [[ "$(jq -r '.state' <<< "$pr")" == open ]]; then
+            echo 'state=open' >> "$GITHUB_OUTPUT"
+          elif [[ "$(jq -r '.merged' <<< "$pr")" == true ]]; then
+            echo 'state=merged' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Release PR is closed without a merge' >&2; exit 1
+          fi
+      - name: Verify validated release before approval
+        id: verify_release
+        if: inputs.validated-image-digest != '' && steps.release_state.outputs.state == 'open'
+        env:
+          GH_TOKEN: ${{ secrets.PAT_BOT }}
+          PR_NUMBER: ${{ needs.prepare-release.outputs.release_pr_number }}
+          SOURCE_SHA: ${{ inputs.validated-source-sha }}
+          DIGEST: ${{ inputs.validated-image-digest }}
+          RELEASE_VERSION: ${{ needs.promote.outputs.release_version }}
+          EXPECTED_PR_SHA: ${{ needs.promote.outputs.release_commit_sha }}
+          POLICY_WORKFLOW: ${{ inputs.promotion-policy-workflow }}
+          POLICY_CONTEXT: ${{ inputs.promotion-policy-context }}
+          TARGET_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$POLICY_WORKFLOW" =~ ^[a-zA-Z0-9._-]+\.ya?ml$ && -n "$POLICY_CONTEXT" ]]
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          [[ "$(jq -r '.state' <<< "$pr")" == open ]]
+          [[ "$(jq -r '.user.id' <<< "$pr")" == 41898282 && "$(jq -r '.user.login' <<< "$pr")" == 'github-actions[bot]' ]]
+          [[ "$(jq -r '.head.repo.full_name' <<< "$pr")" == "$GITHUB_REPOSITORY" ]]
+          [[ "$(jq -r '.base.ref' <<< "$pr")" == "$TARGET_BRANCH" ]]
+          pr_sha=$(jq -r '.head.sha' <<< "$pr")
+          [[ "$pr_sha" =~ ^[a-f0-9]{40}$ && "$pr_sha" == "$EXPECTED_PR_SHA" ]] || {
+            echo 'Release PR head does not match the promoted commit' >&2; exit 1;
+          }
+          git fetch --no-tags origin "$SOURCE_SHA" "$pr_sha"
+          git diff --exit-code "$SOURCE_SHA" "$pr_sha" -- . ':!CHANGELOG.md' ':!version.txt' \
+            ':!.release-please-manifest.json' ':!.k8s/helm/Chart.yaml' ':!.k8s/helm/env-values/prod.yaml'
+          [[ "$(git show "$pr_sha:version.txt" | tr -d '\r\n')" == "$RELEASE_VERSION" ]]
+          [[ "$(git show "$pr_sha:.release-please-manifest.json" | jq -r '.["."]')" == "$RELEASE_VERSION" ]]
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          for file in .k8s/helm/Chart.yaml .k8s/helm/env-values/prod.yaml; do
+            git show "$SOURCE_SHA:$file" > "$dir/source.yaml"
+            git show "$pr_sha:$file" > "$dir/release.yaml"
+            if [[ "$file" == */Chart.yaml ]]; then
+              expression='del(.version, .appVersion)'
+              [[ "$(yq -r '.version' "$dir/release.yaml")" == "$RELEASE_VERSION" ]]
+              [[ "$(yq -r '.appVersion' "$dir/release.yaml")" == "$RELEASE_VERSION" ]]
+            else
+              expression='del(.image.digest)'
+              [[ "$(yq -r '.image.digest' "$dir/release.yaml")" == "$DIGEST" ]]
+            fi
+            yq -o=json "$expression" "$dir/source.yaml" | jq -S . > "$dir/source.json"
+            yq -o=json "$expression" "$dir/release.yaml" | jq -S . > "$dir/release.json"
+            diff -u "$dir/source.json" "$dir/release.json"
+          done
+          # GitHub does not trigger PR workflows for GITHUB_TOKEN-created PRs.
+          # Set a fresh pending status and explicitly run the repository policy.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$pr_sha" \
+            -f state=pending -f context="$POLICY_CONTEXT" -f description='Waiting for release policy verification' >/dev/null
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/$POLICY_WORKFLOW/dispatches" -f ref="$TARGET_BRANCH" >/dev/null
+          for attempt in {1..30}; do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/commits/$pr_sha/status" | jq -r --arg context "$POLICY_CONTEXT" '[.statuses[] | select(.context == $context)][0].state // "pending"')
+            case "$status" in
+              success) break ;;
+              failure|error) echo 'Release policy failed' >&2; exit 1 ;;
+            esac
+            sleep 10
+          done
+          [[ "$status" == success ]] || { echo 'Release policy did not complete' >&2; exit 1; }
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)" == "$pr_sha" ]] || {
+            echo 'Release PR changed during verification' >&2; exit 1;
+          }
+          echo "sha=$pr_sha" >> "$GITHUB_OUTPUT"
+      - name: Approve verified release commit
+        if: inputs.validated-image-digest != '' && steps.release_state.outputs.state == 'open'
+        env:
+          GH_TOKEN: ${{ secrets.PAT_BOT }}
+          PR_NUMBER: ${{ needs.prepare-release.outputs.release_pr_number }}
+          PR_SHA: ${{ steps.verify_release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api user --jq .id)" != 41898282 ]]
+          reviewer=$(gh api user --jq .login)
+          state=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" \
+            | jq -s -r --arg user "$reviewer" --arg sha "$PR_SHA" \
+              '[.[][] | select(.user.login == $user and .state != "COMMENTED")][-1] | if .state == "APPROVED" and .commit_id == $sha then "approved" else "missing" end')
+          if [[ "$state" != approved ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
+              -f event=APPROVE -f commit_id="$PR_SHA" >/dev/null
+          fi
       - name: Approve Release PR
+        if: inputs.validated-image-digest == ''
         id: approve_pr
         uses: hmarr/auto-approve-action@f0939ea97e9205ef24d872e76833fa908a770363 # v4
         with:
           pull-request-number: ${{ needs.prepare-release.outputs.release_pr_number }}
-          # The approver must differ from the PAT-backed author of the release PR.
-          github-token: ${{ inputs.validated-image-digest != '' && github.token || secrets.PAT_BOT }}
+          github-token: ${{ secrets.PAT_BOT }}
       - name: Merge Release PR
+        if: inputs.validated-image-digest == '' || steps.release_state.outputs.state == 'open'
         id: merge_pr
         uses: pascalgn/automerge-action@58724c982461efbb7865b3762d7bff0d4756f57a # v0.16.2
         env:
@@ -341,8 +455,7 @@ jobs:
         id: release_please
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          # PAT events trigger the required PR checks in the validated flow.
-          token: ${{ inputs.validated-image-digest != '' && secrets.PAT_BOT || github.token }}
+          token: ${{ github.token }}
           skip-github-release: false
           skip-github-pull-request: false
       - name: Label Pull Request
