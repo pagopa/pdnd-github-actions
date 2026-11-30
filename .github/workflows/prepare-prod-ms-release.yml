@@ -2,6 +2,9 @@ name: "Prepare Release for Prod"
 
 on:
   workflow_call:
+    secrets:
+      PAT_BOT:
+        required: true
     inputs:
       codebuild-runner:
         description: "Codebuild runner name"
