@@ -2,6 +2,9 @@ name: "Prepare Release for Prod"
 
 on:
   workflow_call:
+    secrets:
+      PAT_BOT:
+        required: true
     inputs:
       codebuild-runner:
         description: "Codebuild runner name"
@@ -102,7 +105,7 @@ jobs:
         id: release_please
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          token: ${{ github.token }}
+          token: ${{ inputs.validated-image-digest != '' && inputs.promotion-policy-workflow == '' && secrets.PAT_BOT || github.token }}
           skip-github-release: false
           skip-github-pull-request: false
       - name: Get Release PR Number
@@ -333,7 +336,7 @@ jobs:
           [[ "$actual" == "$EXPECTED_BASE" ]] || { echo "Default branch advanced; restart recovery after validation." >&2; exit 1; }
       - name: Inspect validated release PR
         id: release_state
-        if: inputs.validated-image-digest != ''
+        if: inputs.validated-image-digest != '' && inputs.promotion-policy-workflow != ''
         env:
           GH_TOKEN: ${{ secrets.PAT_BOT }}
           PR_NUMBER: ${{ needs.prepare-release.outputs.release_pr_number }}
@@ -352,7 +355,7 @@ jobs:
           fi
       - name: Verify validated release before approval
         id: verify_release
-        if: inputs.validated-image-digest != '' && steps.release_state.outputs.state == 'open'
+        if: inputs.validated-image-digest != '' && inputs.promotion-policy-workflow != '' && steps.release_state.outputs.state == 'open'
         env:
           GH_TOKEN: ${{ secrets.PAT_BOT }}
           PR_NUMBER: ${{ needs.prepare-release.outputs.release_pr_number }}
@@ -417,7 +420,7 @@ jobs:
           }
           echo "sha=$pr_sha" >> "$GITHUB_OUTPUT"
       - name: Approve verified release commit
-        if: inputs.validated-image-digest != '' && steps.release_state.outputs.state == 'open'
+        if: inputs.validated-image-digest != '' && inputs.promotion-policy-workflow != '' && steps.release_state.outputs.state == 'open'
         env:
           GH_TOKEN: ${{ secrets.PAT_BOT }}
           PR_NUMBER: ${{ needs.prepare-release.outputs.release_pr_number }}
@@ -434,14 +437,14 @@ jobs:
               -f event=APPROVE -f commit_id="$PR_SHA" >/dev/null
           fi
       - name: Approve Release PR
-        if: inputs.validated-image-digest == ''
+        if: inputs.validated-image-digest == '' || inputs.promotion-policy-workflow == ''
         id: approve_pr
         uses: hmarr/auto-approve-action@f0939ea97e9205ef24d872e76833fa908a770363 # v4
         with:
           pull-request-number: ${{ needs.prepare-release.outputs.release_pr_number }}
-          github-token: ${{ secrets.PAT_BOT }}
+          github-token: ${{ inputs.validated-image-digest != '' && github.token || secrets.PAT_BOT }}
       - name: Merge Release PR
-        if: inputs.validated-image-digest == '' || steps.release_state.outputs.state == 'open'
+        if: inputs.validated-image-digest == '' || inputs.promotion-policy-workflow == '' || steps.release_state.outputs.state == 'open'
         id: merge_pr
         uses: pascalgn/automerge-action@58724c982461efbb7865b3762d7bff0d4756f57a # v0.16.2
         env:
@@ -455,7 +458,7 @@ jobs:
         id: release_please
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          token: ${{ github.token }}
+          token: ${{ inputs.validated-image-digest != '' && inputs.promotion-policy-workflow == '' && secrets.PAT_BOT || github.token }}
           skip-github-release: false
           skip-github-pull-request: false
       - name: Label Pull Request

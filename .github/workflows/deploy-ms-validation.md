@@ -39,7 +39,6 @@ jobs:
   promote:
     if: github.event.pull_request.merged == true
     uses: pagopa/pdnd-github-actions/.github/workflows/prepare-ms-validation.yml@SHARED_WORKFLOW_SHA
-    secrets: inherit
     with:
       validation-branch: validation
       codebuild-runner: codebuild-my-service-promote-prod
@@ -64,7 +63,6 @@ permissions:
 jobs:
   deploy:
     uses: pagopa/pdnd-github-actions/.github/workflows/deploy-ms-validation.yml@SHARED_WORKFLOW_SHA
-    secrets: inherit
     with:
       codebuild-runner: codebuild-my-service-deploy-uat
       expected-cluster: my-uat-cluster
