@@ -28,11 +28,6 @@ jobs:
         run: echo /runnertmp/externals/node16/bin/ >> $GITHUB_PATH
       - name: Checkout the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7
-      - name: Get bot users
-        uses: aws-actions/aws-secretsmanager-get-secrets@4e95aaf6ba8028772f5384971d4fedccfaab8621 #v2.0.6
-        with:
-          secret-ids: |
-            CLOUDERA_BOT_USERS,${{ vars.CLOUDERA_BOT_USERS_SECRET_NAME }} 
       - name: Build commands
         id: parse_json
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 #v9
@@ -45,10 +40,8 @@ jobs:
             config=JSON.parse(${{ inputs.config-json }});
             console.log("Using configuration:", config);
             const dag_owner = config.owner;
-            const clouderaBotUsersSecret = JSON.parse(process.env.CLOUDERA_BOT_USERS);
-            const acces_keys = clouderaBotUsersSecret[dag_owner];
-            if (!acces_keys){
-              throw new Error('owner specified not found in secrets');
+            if (!dag_owner){
+              throw new Error('owner is required in config');
             }
             
             const command_sequence = [];
@@ -72,7 +65,7 @@ jobs:
                 "commands" : command_sequence,
                 "vcluster" : "${{ vars[format('VCLUSTER_ENDPOINT_{0}', inputs.virtual-env)] }}",
                 "base_dir" : config.base_dir,
-                "cde_acces_keys" : acces_keys
+                "owner" : dag_owner
             }
             console.log("conf parsed : ")
             console.log(res)
@@ -95,12 +88,18 @@ jobs:
         run: echo /runnertmp/externals/node16/bin/ >> $GITHUB_PATH
       - name: Checkout the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7
+      - name: Get bot user credentials from AWS Secrets Manager
+        uses: aws-actions/aws-secretsmanager-get-secrets@2cb1a461cbd4865ac4299648312e4704c646cd53 # v3
+        with:
+          secret-ids: |
+            CLOUDERA_BOT_USER,${{ vars.CLOUDERA_BOT_USERS_SECRET_NAME }}/${{ fromJson(needs.parse-config.outputs.parsed_config).owner }}
+          parse-json-secrets: true
       - name: Setup CDE CLI
-        uses: pagopa/pdnd-github-actions/setup-cde-cli@82eed1f3ff421aed8de777b7cb3f1bfb0a4a2475
+        uses: pagopa/pdnd-github-actions/setup-cde-cli@3875ef928fbc0e07a6c841345a2bbf652946f029
         with:
             version: "1.20.3"
-            access_key_id: ${{  fromJson(needs.parse-config.outputs.parsed_config).cde_acces_keys.access_key_id }}
-            private_key: ${{  fromJson(needs.parse-config.outputs.parsed_config).cde_acces_keys.private_key }}
+            access_key_id: ${{ env.CLOUDERA_BOT_USER_ACCESS_KEYS_ACCESS_KEY_ID }}
+            private_key: ${{ env.CLOUDERA_BOT_USER_ACCESS_KEYS_PRIVATE_KEY }}
             codeartifact_domain: ${{ vars.CODEARTIFACT_DOMAIN }}
             codeartifact_repository: ${{ vars.CODEARTIFACT_REPOSITORY }}
             vcluster_endpoint:  ${{ vars[format('VCLUSTER_ENDPOINT_{0}', inputs.virtual-env)] }}
