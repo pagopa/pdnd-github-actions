@@ -14,9 +14,12 @@ runs:
   using: "composite"
   steps:
     - name: Mask Sensitive Inputs
+      env:
+        CDP_ACCESS_KEY_ID: ${{ inputs.access_key_id }}
+        CDP_PRIVATE_KEY: ${{ inputs.private_key }}
       run: |
-        echo "::add-mask::${{ inputs.access_key_id }}"
-        echo "::add-mask::${{ inputs.private_key }}"
+        echo "::add-mask::$CDP_ACCESS_KEY_ID"
+        echo "::add-mask::$CDP_PRIVATE_KEY"
       shell: bash
 
     - name: Install CDP CLI
@@ -25,17 +28,14 @@ runs:
       shell: bash
 
     - name: Configuration
+      env:
+        CDP_ACCESS_KEY_ID: ${{ inputs.access_key_id }}
+        CDP_PRIVATE_KEY: ${{ inputs.private_key }}
       run: |
         mkdir -p "$HOME/.cdp"
-
-        # Scrive il file credentials
-        cat <<EOF > "$HOME/.cdp/credentials"
-        [default]
-        cdp_access_key_id = ${{ inputs.access_key_id }}
-        cdp_private_key = ${{ inputs.private_key }}
-        EOF
-
+        umask 077
+        printf '[default]\ncdp_access_key_id = %s\ncdp_private_key = %s\n' \
+          "$CDP_ACCESS_KEY_ID" "$CDP_PRIVATE_KEY" > "$HOME/.cdp/credentials"
         chmod 600 "$HOME/.cdp/credentials"
-
         echo "CDP CLI configured successfully in $HOME/.cdp/credentials"
       shell: bash
