@@ -33,7 +33,7 @@ jobs:
             SLACK_SECRETS,${{ vars.AWS_SECRET_SLACK }}
           parse-json-secrets: true
       - name: setup cdp cli
-        uses: pagopa/pdnd-github-actions/setup-cdp-cli@82eed1f3ff421aed8de777b7cb3f1bfb0a4a2475
+        uses: pagopa/pdnd-github-actions/setup-cdp-cli@3875ef928fbc0e07a6c841345a2bbf652946f029
         with:
           version: "0.9.107"
           access_key_id: ${{ env.CDP_AUTH_ACCESS_KEYS_ACCESS_KEY_ID }}
@@ -49,7 +49,7 @@ jobs:
           echo "vc_ui_url=${VC_UI_URL}" >> "$GITHUB_ENV"
           echo "vcluster-endpoint=${VC_ENDPOINT}" >> "$GITHUB_ENV"
       - name: Setup CDE CLI
-        uses: pagopa/pdnd-github-actions/setup-cde-cli@82eed1f3ff421aed8de777b7cb3f1bfb0a4a2475
+        uses: pagopa/pdnd-github-actions/setup-cde-cli@3875ef928fbc0e07a6c841345a2bbf652946f029
         with:
           version: "1.20.3"
           access_key_id: ${{ env.CDP_AUTH_ACCESS_KEYS_ACCESS_KEY_ID }}
